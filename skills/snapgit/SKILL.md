@@ -39,7 +39,9 @@ snapgit pr burn <id>                     # withdraw your own PR if you spot a mi
 snapgit undo <id> --push -r origin       # revert something snapgit merged (a revert commit)
 ```
 
-Use `--json` whenever you parse output. `snapgit pr send --json` returns `{ok, id, lines, fuseMs, expiresAt, ...}`; on a CI
+Use `--json` whenever you parse output. `snapgit pr send --json` returns `{ok, id, lines, fuseMs, expiresAt, reviewUrl, ...}`
+(`reviewUrl` is set when a snapgit server settles the remote: give that link to the human, and do not try to merge or sweep
+the PR yourself, the server does it); on a CI
 failure it returns `{ok:false, shamed:{...}}` and exits 1: read `message` and `output`, then `git switch` back to the base branch (a checked-out branch only vanishes once you leave it, and `shamed.branchDeleted` says whether it already has) and fix the cause on a new branch.
 
 ## Good behavior

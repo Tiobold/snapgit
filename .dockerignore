@@ -1,0 +1,8 @@
+.git
+node_modules
+docs
+test
+action
+.github
+web/assets/snapgit-tiktok.mp4
+snapgit-data

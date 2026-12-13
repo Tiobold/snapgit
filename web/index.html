@@ -20,7 +20,7 @@
 <body>
   <header class="hero">
     <p class="badge">👻 snapgit</p>
-    <h1>GitHub, but disappearing<br>is a <em>feature</em>.</h1>
+    <h1 id="headline">GitHub, but disappearing<br>is a <em>feature</em>.</h1>
     <p class="lede">Branches with self-destruct timers. Pull requests with exactly one button. If nobody rejects it, it merges.</p>
     <div class="cta">
       <a class="btn primary" href="#review">Review a PR</a>
@@ -32,6 +32,22 @@
     <section id="review" class="panel" aria-labelledby="review-h">
       <h2 id="review-h">Review a PR</h2>
       <p class="muted">Someone sent you a snapgit PR. Open it here instead of installing anything. The clock starts when you open it, and its length scales with the size of the change (about half a second per changed line, 15 seconds to an hour). Reject before it runs out, or it merges. A PR nobody opens is simply deleted.</p>
+
+      <div id="server" class="server" hidden>
+        <p class="server-bar"><span>🛰️ <strong id="server-repo"></strong></span><span id="server-me" class="muted"></span><button id="logout" class="link" type="button" hidden>Sign out</button></p>
+        <form id="login" class="login" autocomplete="off" hidden>
+          <label>Your token <input id="login-token" type="password" placeholder="sg_..." autocomplete="current-password" spellcheck="false"></label>
+          <button class="btn primary" type="submit">Sign in</button>
+          <p class="hint">Whoever runs this server gives you one with <code>snapgit serve user add "Your Name &lt;you@example.com&gt;"</code>. Reading the list needs no sign-in; opening, rejecting and approving do.</p>
+        </form>
+        <p id="server-warn" class="error" hidden></p>
+        <h3>Live PRs</h3>
+        <ul id="pr-list" class="pr-list"><li class="muted">Loading…</li></ul>
+        <details id="merged-box" hidden>
+          <summary>Recently merged</summary>
+          <ul id="merged-list" class="pr-list"></ul>
+        </details>
+      </div>
 
       <form id="find" autocomplete="off">
         <label>Repository <input id="repo" name="repo" placeholder="owner/repo" spellcheck="false"></label>
@@ -67,6 +83,7 @@
         <form id="reject-form" class="reject" hidden>
           <input id="reason" placeholder="Reason (optional)" maxlength="200">
           <button class="btn danger" type="submit">🚫 Reject</button>
+          <button class="btn" type="button" id="approve" hidden>✅ Approve protected paths</button>
         </form>
       </article>
     </section>
@@ -79,7 +96,7 @@
       <div class="card"><h3>📊 Metrics, by team</h3><p>Did review get faster? How many PRs did nobody open? Do agents fail CI more than people? <a href="metrics.html">See the dashboard</a>. Never per person; groups under three are hidden.</p></div>
       <div class="card"><h3>🤖 Built for agents</h3><p><code>snapgit init --agent</code> teaches Claude Code and friends the rules, and every command they need speaks <code>--json</code>. Fail CI and the agent is shamed like anyone else.</p></div>
       <div class="card"><h3>🔌 On real GitHub PRs</h3><p>The GitHub Action puts ordinary pull requests on the same clock, with a bot comment for state and nothing to host. <code>snapgit init --workflow</code> installs it.</p></div>
-      <div class="card"><h3>🖥️ No servers</h3><p>This page talks straight to GitHub. PRs are refs in your own repository, so there is nothing of ours to go down.</p></div>
+      <div class="card"><h3>🛰️ Any git host</h3><p><code>snapgit serve git@your-host:team/repo.git</code> runs this page, sign-in and the merging on your own box, for GitLab, Gitea, Bitbucket or plain SSH. No GitHub needed, and nobody's laptop has to stay awake.</p></div>
     </section>
 
     <section class="panel video" id="video">

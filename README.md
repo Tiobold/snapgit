@@ -2,14 +2,67 @@
 
 Git meets Snapchat. Branches that disappear, pull requests with one button, CI that shames the author and
 deletes the branch, and an undo for everything. A joke with a pitch (AI writes PRs in minutes, review takes days),
-but every feature really works, on plain git or on real GitHub PRs.
+but every feature really works: on any git remote with a server you run yourself, on plain git, or on real GitHub PRs.
 
 ```
-npx github:Tiobold/snapgit help      # or: npm i -g github:Tiobold/snapgit     (Node 20+)
+npx github:Tiobold/snapgit help      # or: npm i -g github:Tiobold/snapgit     (Node 20+, git 2.38+)
+snapgit serve git@your-host:team/app.git   # self-host: review page, sign-in and merging, for any git host
 snapgit init              # hooks, so sweeping happens by itself
 snapgit init --agent      # teach coding agents the rules (skill + AGENTS.md)
 snapgit init --workflow   # put real GitHub PRs on the clock (the Action)
 ```
+
+## Self-hosted: any git remote, no GitHub
+
+`snapgit serve` is one process you run on any box that can push to your repository: GitLab, Gitea, Forgejo, Bitbucket,
+a bare repository over SSH, or GitHub too. It keeps a mirror, serves the review page with its own accounts, and settles
+PRs on time, so a fuse that burns out at 3am merges at 3am and nobody's laptop has to stay awake. No GitHub API, no
+Action, no Vercel, no npm dependencies.
+
+```
+snapgit serve git@gitlab.example.com:team/app.git --public-url https://snapgit.example.com
+snapgit serve user add "Ana <ana@example.com>"      # prints Ana's sign-in token once; only its hash is kept
+```
+
+Then, on any laptop with a normal clone:
+
+```
+snapgit pr send -r origin -m "Fix the login timeout"
+# 📨 sent ... 🛰️ the snapgit server on origin settles it. Review it at https://snapgit.example.com/?pr=95962cb1
+```
+
+Reviewers open the link, sign in with their token, and see every live PR in a list: open one (the fuse lights), reject it,
+approve it if it touches protected paths, or undo something that merged. The CLI still works side by side
+(`snapgit pr open|reject -r origin`) because both read and write the same `refs/snapgit/*` refs.
+
+- **How it knows.** At start the server publishes `refs/snapgit/server` on the remote. Laptops that see it leave those PRs
+  to the server instead of racing it, `pr send` pushes the branch there (the server merges from the remote's copy) and prints
+  the review link, and once the server has merged a PR the sender's next sweep deletes their local branch too.
+  `snapgit serve release` withdraws the claim and laptops settle their own PRs again.
+- **What it does on each pass** (every 5s, `--every`): fetch, then the same settle the CLI runs: merge what burned out
+  unrejected, run `snapgit.json` checks on the merge result first (on the server, like any CI runner), push it, delete the
+  merged or shamed branch (kept in the server's graveyard for 30 days), and delete branches whose published timers ran out.
+  A merge it can't push (someone pushed to main a second earlier) is taken back and retried, so the mirror never drifts.
+  A freeze (`snapgit freeze -r origin`) stops it like any other runner. Notifications are the usual git config, set in the
+  mirror: `git -C snapgit-data/repo.git config snapgit.slackWebhook https://hooks.slack.com/...`.
+- **Who you are.** Accounts are `Name <email>`, the same form git uses, so `reviewers` entries in `snapgit.json` are email
+  addresses. Behind an SSO proxy (oauth2-proxy, Authelia, Cloudflare Access), `--auth-header X-Forwarded-Email` takes the
+  person from the proxy instead of tokens; only expose the port through that proxy. Sessions are HttpOnly, SameSite=Strict
+  cookies; writes must be JSON from the same origin. Scripts can send `Authorization: Bearer <token>`.
+- **Only the opener reads the changes.** The page gets the diff only for whoever holds the receipt. (Anyone who can read the
+  repository can still read the PR ref with git: same rule, enforced as far as a server can.)
+- **Pushing.** The server pushes with whatever git credentials its machine has: an SSH deploy key with write access, or a
+  token in an https URL or credential helper. It only ever pushes the base branch (fast-forward), deletes settled branches,
+  and writes `refs/snapgit/*`.
+- **Docker.** `docker build -t snapgit .`, then `docker run -p 8787:8787 -v snapgit-data:/data -e SNAPGIT_REPO=<url>`
+  with a deploy key and `known_hosts` mounted into `/root/.ssh` (the Dockerfile has the full line). Accounts:
+  `docker exec <container> snapgit serve user add "Ana <ana@example.com>"`. Put TLS in front (Caddy, nginx, Traefik) and pass
+  `--public-url`, or `--secure-cookies` if the proxy doesn't send `X-Forwarded-Proto`.
+- **Just the settler.** No page needed? `snapgit serve tick` runs one pass, so cron or a scheduled pipeline (GitLab CI,
+  Jenkins) can be the thing that merges on time: `*/1 * * * * snapgit serve tick -d /srv/snapgit`.
+
+Options: `--port 8787`, `--host 127.0.0.1` (use `0.0.0.0` to listen beyond the machine), `--data ./snapgit-data`
+(or `SNAPGIT_DATA`), `--every 5s`. One server serves one repository: run one per repository.
 
 ## The model in four rules
 
@@ -176,8 +229,9 @@ settled, so survivorship bias and team or season differences apply.
 
 ## Web
 
-`web/` is a static site: review a PR in a browser, with a size-based countdown, by talking to the GitHub API, plus the
-metrics dashboard at `/metrics`. See [web/README.md](web/README.md).
+`snapgit serve` (above) serves the review page itself, for any git host. Without a server, `web/` also works as a static
+site on GitHub repositories: review a PR in a browser, with a size-based countdown, by talking to the GitHub API, plus the
+metrics dashboard at `/metrics`. See [web/README.md](web/README.md). The rest of this section is about that GitHub mode.
 
 **Getting a token.** Opening or rejecting in the browser needs a GitHub token (a page cannot sign you in without a server,
 and snapgit has none). Create a fine-grained one at <https://github.com/settings/personal-access-tokens/new>: only your
@@ -201,8 +255,8 @@ Vercel (Root Directory `web`) or any static host works too, and `npx serve web` 
 
 ## Tests, platforms, the video
 
-`npm test` runs ~150 tests against real temporary git repos, two clones racing, and the Action against an in-memory GitHub
-served over HTTP. `npm run test:e2e` drives the web UI in Chromium. CI runs on Linux, macOS and Windows; tests that need a unix
+`npm test` runs ~160 tests against real temporary git repos, two clones racing, the self-hosted server over real HTTP against a
+bare repository, and the Action against an in-memory GitHub served over HTTP. `npm run test:e2e` drives the web UI in Chromium. CI runs on Linux, macOS and Windows; tests that need a unix
 shell (`cat`, `test -f`) skip on Windows. `SNAPGIT_NOW` (epoch ms) overrides the clock; `SNAPGIT_FUSE_MS` pins the fuse.
 
 `docs/video/snapgit-tiktok.mp4` is the roughly two minute 1080x1920 pitch, built by `docs/video/build.sh` from `scenes.json` (HTML
@@ -217,8 +271,10 @@ sidesteps this: its state lives in a bot comment only the Action's token can wri
 
 ## Honest limits
 
-- The sender's machine (or the Action) merges. A closed laptop with no Action merges nothing, and a 15-second fuse needs
-  something awake to notice it.
+- Something awake has to merge: the snapgit server, the Action, or the sender's own `snapgit watch`. Without a server or
+  the Action, a closed laptop merges nothing.
+- The server runs `snapgit.json` checks, which means it runs the PR's code. Run it somewhere that is acceptable (a container
+  with a deploy key scoped to the one repository), as you would a CI runner.
 - "Only the opener can read it" is a rule of the tool, not encryption: the patch sits readable in the PR ref.
 - Clocks come from each machine. Heavy skew shifts a fuse.
 - GitHub mode can't merge past branch protection that demands approving reviews: relax it for snapgit PRs or let the

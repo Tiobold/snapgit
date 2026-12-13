@@ -16,6 +16,8 @@ import { resolveReviewers, ident } from './authz.js';
 import { defaultBranch, currentBranch } from './git.js';
 import { installAgent, installWorkflow, skillText } from './agent.js';
 import { readFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
+import { startServer, tick, addUser, listUsers, removeUser, initData, defaultDataDir, describe, dropClaim, REMOTE } from './server.js';
 
 const HELP = `snapgit: git, but it disappears
 
@@ -51,6 +53,15 @@ SAFETY
   snapgit freeze [reason] [-r origin] / thaw [-r origin]      kill switch: nothing merges or disappears
   snapgit policy                                              the effective rules (snapgit.json on base)
 
+SELF-HOSTED SERVER  (any git remote: GitLab, Gitea, Bitbucket, plain SSH; no GitHub needed)
+  snapgit serve <git-url> [--port 8787] [--host 127.0.0.1] [--data ./snapgit-data] [--every 5s]
+                [--public-url https://snapgit.example.com] [--auth-header X-Forwarded-Email]
+                                                              review page + sign-in + a settler that merges on time,
+                                                              so nobody's laptop has to stay awake
+  snapgit serve user add "Name <email>" | user ls | user rm <email>   accounts for the review page (prints a token)
+  snapgit serve tick [--json]                                 one settle pass (for cron or a scheduled CI job)
+  snapgit serve release                                       stop claiming the remote (laptops settle again)
+
 METRICS
   snapgit metrics [-r origin] [--since 30d] [--population human|agent] [--team t] [--json|--csv|--records]
                                                               how review is going: outcomes, time to merge, where it goes
@@ -79,6 +90,7 @@ export async function main(argv, cwd = process.cwd()) {
       out(HELP);
       return 0;
     }
+    if (cmd === 'serve') return (await serveCommand(rest, cwd)) ?? 0; // runs anywhere: it keeps its own mirror
     if (!run(['rev-parse', '--git-dir'], { cwd }).ok) throw new Error('not inside a git repository');
     const handler = COMMANDS[cmd];
     if (!handler) throw new Error(`unknown command "${cmd}". Try snapgit help`);
@@ -112,6 +124,8 @@ function printSweep({ ghosted, skipped, events, remoteGhosted = [] }, quiet, dry
       out(`   ${r.message}`);
       if (r.output) out(r.output.split('\n').map((l) => `   | ${l}`).join('\n'));
       for (const w of e.warnings ?? []) out(`   (${w})`);
+    } else if (e.action === 'settled-remotely') {
+      if (!quiet) out(`🛰️ PR ${e.id}: settled by the snapgit server${e.url ? ` (${e.url})` : ''}`);
     } else if (e.action === 'hold') {
       if (!quiet) out(`✋ PR ${e.id} is held: ${e.reason}`);
     } else if (e.action === 'rejected') {
@@ -357,7 +371,7 @@ const COMMANDS = {
           return 1;
         }
         const p = sent.pr;
-        out(JSON.stringify({ ok: true, id: p.id, title: p.title, head: p.head, base: p.base, lines: p.lines, fuseMs: p.fuseMs, expiresAt: p.expiresAt, protected: !!p.protected, checksPassed: sent.ran ?? 0, warnings: sent.warnings ?? [] }, null, 2));
+        out(JSON.stringify({ ok: true, id: p.id, title: p.title, head: p.head, base: p.base, lines: p.lines, fuseMs: p.fuseMs, expiresAt: p.expiresAt, protected: !!p.protected, checksPassed: sent.ran ?? 0, reviewUrl: sent.review?.url ?? null, warnings: sent.warnings ?? [] }, null, 2));
         return;
       }
       if (sent.shame) {
@@ -375,6 +389,7 @@ const COMMANDS = {
       out(`   id ${rec.id}, ${rec.lines} changed line${rec.lines === 1 ? '' : 's'}${ignored} = a ${formatDuration(rec.fuseMs)} fuse: it merges into ${rec.base} that long after it is first opened unless rejected. Never opened by ${when(rec.expiresAt)}? It is deleted`);
       if (rec.protected) out(`   touches protected paths (${rec.protectedFiles.slice(0, 3).join(', ')}): a reviewer must also run snapgit pr approve ${rec.id}`);
       for (const w of sent.warnings ?? []) out(`   (${w})`);
+      if (sent.review) out(`   🛰️ the snapgit server on ${remote} settles it${sent.review.url ? `. Review it at ${sent.review.url}` : ''}`);
       out(remote ? `   recipient: snapgit pr open ${rec.id} -r ${remote}   (or snapgit pr reject ${rec.id} -r ${remote})` : `   not pushed anywhere yet; use --remote <name> to deliver it`);
       return;
     }
@@ -499,4 +514,77 @@ function render(r, receipt, mergesAt, screenshot) {
   out(`⏳ the fuse is lit: ${r.head} merges into ${r.base} in ${formatDuration(mergesAt - now())} unless you run: snapgit pr reject ${r.id}`);
   out(`   (re-read the changes any time before then with: snapgit pr open ${r.id})`);
   if (screenshot) out('📸 screenshot detected. The sender will see that in their read receipt.');
+}
+
+async function serveCommand(argv, cwd) {
+  const [sub, ...rest] = argv;
+  const dataOpt = { data: { type: 'string', short: 'd' } };
+  const dataDir = (values) => (values.data ? resolvePath(cwd, values.data) : defaultDataDir());
+  if (sub === 'user') {
+    const [action, ...more] = rest;
+    const { values, positionals } = args(more, dataOpt);
+    if (action === 'add') {
+      if (positionals.length !== 1) throw new Error('usage: snapgit serve user add "Name <email>"');
+      const u = addUser(dataDir(values), positionals[0]);
+      out(`👤 ${u.ident} can sign in with this token (shown once, only its hash is kept):`);
+      out(`   ${u.token}`);
+      return;
+    }
+    if (action === 'ls') {
+      const users = listUsers(dataDir(values));
+      if (!users.length) return out('no accounts yet: snapgit serve user add "Name <email>"');
+      for (const u of users) out(`${u.ident}  (since ${when(u.createdAt)})`);
+      return;
+    }
+    if (action === 'rm') {
+      if (positionals.length !== 1) throw new Error('usage: snapgit serve user rm <email>');
+      const n = removeUser(dataDir(values), positionals[0]);
+      out(n ? `removed ${positionals[0]}: their token no longer works` : `no account for ${positionals[0]}`);
+      return n ? 0 : 1;
+    }
+    throw new Error('usage: snapgit serve user <add|ls|rm>');
+  }
+  if (sub === 'tick') {
+    const { values } = args(rest, { ...dataOpt, json: { type: 'boolean' }, 'public-url': { type: 'string' } }, false);
+    const r = tick({ dataDir: dataDir(values), publicUrl: values['public-url'] ?? null });
+    if (values.json) return out(JSON.stringify(r));
+    if (r.frozen) out(`🧊 frozen (${r.frozen}): nothing merges or disappears`);
+    for (const e of r.events) if (e.action !== 'hold') out(describe(e));
+    for (const b of [...r.deleted, ...r.expiredBranches]) out(`👻 deleted ${b} on the remote`);
+    return;
+  }
+  if (sub === 'release') {
+    const { values } = args(rest, dataOpt, false);
+    const repo = initData({ dataDir: dataDir(values) });
+    out(dropClaim({ cwd: repo, remote: REMOTE }) ? '🛰️ released: senders\' own sweeps settle their PRs again' : 'nothing to release (or the remote could not be reached)');
+    return;
+  }
+  const { values, positionals } = args(argv, {
+    ...dataOpt, port: { type: 'string', short: 'p' }, host: { type: 'string' }, every: { type: 'string' },
+    'public-url': { type: 'string' }, 'auth-header': { type: 'string' }, 'secure-cookies': { type: 'boolean' },
+  });
+  if (positionals.length > 1) throw new Error('usage: snapgit serve <git-url> [--port 8787] [--host 127.0.0.1] [--data dir]');
+  const dir = dataDir(values);
+  // Containers configure it with the environment: SNAPGIT_REPO, SNAPGIT_HOST, PORT, SNAPGIT_PUBLIC_URL, SNAPGIT_AUTH_HEADER.
+  const given = positionals[0] ?? process.env.SNAPGIT_REPO;
+  const url = given && /^[./]/.test(given) && !given.includes(':') ? resolvePath(cwd, given) : given;
+  const host = values.host ?? process.env.SNAPGIT_HOST ?? '127.0.0.1';
+  values['public-url'] ??= process.env.SNAPGIT_PUBLIC_URL;
+  values['auth-header'] ??= process.env.SNAPGIT_AUTH_HEADER;
+  if (values['auth-header'] && !['127.0.0.1', 'localhost', '::1'].includes(host)) {
+    out(`⚠️  --auth-header trusts ${values['auth-header']} from anyone who can reach port ${values.port ?? 8787}: only expose it behind the proxy that sets it`);
+  }
+  const s = await startServer({
+    dataDir: dir, url, host, port: Number(values.port ?? process.env.PORT ?? 8787), everyMs: parseDuration(values.every ?? '5s'),
+    publicUrl: values['public-url'] ?? null, authHeader: values['auth-header'] ?? null, secureCookies: !!values['secure-cookies'],
+    log: (line) => out(`${new Date(now()).toISOString().slice(11, 19)} ${line}`),
+  });
+  out(`👻 snapgit server for ${given ?? 'the configured repository'} on ${s.url}${values['public-url'] ? ` (public: ${values['public-url']})` : ''}`);
+  out(`   data: ${dir}. Settling every ${formatDuration(parseDuration(values.every ?? '5s'))}. Ctrl-C to stop`);
+  if (!values['auth-header'] && !listUsers(dir).length) out('   nobody can sign in yet: snapgit serve user add "Name <email>"');
+  await new Promise((ok) => {
+    const stop = () => { s.stop().then(ok); };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+  });
 }

@@ -1,7 +1,7 @@
 {
   "name": "snapgit",
   "version": "0.3.0",
-  "description": "Git meets Snapchat: self-destructing branches, pull requests with one button (reject, or it merges), CI shame, undo, and a GitHub Action.",
+  "description": "Git meets Snapchat: self-destructing branches, pull requests with one button (reject, or it merges), CI shame and undo. Self-host it on any git remote, or run it as a GitHub Action.",
   "type": "module",
   "bin": {
     "snapgit": "bin/snapgit.js"
@@ -23,7 +23,10 @@
     "ai",
     "agents",
     "snapchat",
-    "ephemeral-branches"
+    "ephemeral-branches",
+    "gitlab",
+    "gitea",
+    "self-hosted"
   ],
   "repository": {
     "type": "git",
@@ -36,10 +39,14 @@
   "files": [
     "bin",
     "src",
-    "web/lib",
+    "web",
+    "!web/assets/snapgit-tiktok.mp4",
+    "!web/api",
+    "!web/vercel.json",
     "skills",
     "action",
     "action.yml",
+    "Dockerfile",
     "README.md",
     "LICENSE"
   ]

@@ -1,5 +1,9 @@
 # snapgit web
 
+**Self-hosted, any git host:** `snapgit serve <git-url>` serves these same pages and answers `api/server`, so the page switches
+to server mode: sign-in with the server's own accounts, a list of live PRs, approve and undo, and no GitHub API at all. See
+"Self-hosted" in the main README. Everything below is the static GitHub mode.
+
 A static site (no build step, no server of ours) for reviewing snapgit PRs in a browser. It talks straight to the GitHub
 API, using the same refs the CLI uses (`refs/snapgit/pr|receipt|reject/<id>`), so a PR sent from the CLI can be opened and
 rejected here, and the sender's `snapgit sweep` honors it.

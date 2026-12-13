@@ -359,6 +359,50 @@ await test('signed in but App not installed: "not found" explains the install st
   assert.doesNotMatch(await page.locator('#error').innerText(), /App has to be installed/, 'hint only for sign-in tokens');
 });
 
+await test('snapgit serve: no GitHub anywhere. Sign in with a server token, pick a PR from the list, open it, reject it', async () => {
+  const { spawn } = await import('node:child_process');
+  const bare = mkdtempSync(join(tmpdir(), 'snapgit-e2e-bare-'));
+  git(bare, 'init', '-q', '--bare', '-b', 'main');
+  git(repo, 'remote', 'add', 'host', bare);
+  git(repo, 'push', '-q', 'host', 'main', 'feat');
+  const data = mkdtempSync(join(tmpdir(), 'snapgit-e2e-data-'));
+  const token = sh(data, 'node', [BIN, 'serve', 'user', 'add', 'Rae <rae@example.com>', '-d', data]).stdout.trim().split('\n').pop().trim();
+  const srv = spawn('node', [BIN, 'serve', bare, '-d', data, '--port', '0', '--every', '1s'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const url = await new Promise((ok) => { let t = ''; srv.stdout.on('data', (d) => { t += d; const m = t.match(/on (http:\/\/\S+)/); if (m) ok(m[1]); }); });
+    git(repo, 'switch', '-q', 'feat');
+    const s2 = sh(repo, 'node', [BIN, 'pr', 'send', '-r', 'host', '-m', 'Served PR'], { SNAPGIT_FUSE_MS: '8000' });
+    git(repo, 'switch', '-q', 'main');
+    assert.equal(s2.status, 0, s2.stderr);
+    const errors = [];
+    const page = await browser.newPage();
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    await page.goto(url);
+    await page.waitForSelector('#server:not([hidden])');
+    assert.ok(await page.locator('#find').isHidden(), 'no GitHub form on a server');
+    await page.waitForSelector('#pr-list a:text("Served PR")', { timeout: 10_000 });
+    await page.fill('#login-token', token);
+    await page.click('#login button');
+    await page.waitForSelector('#server-me:text("Rae <rae@example.com>")');
+    await page.click('#pr-list a:text("Served PR")');
+    await page.waitForSelector('#open');
+    await page.click('#open');
+    await page.waitForSelector('#diff .ln.add');
+    assert.match(await page.locator('#diff').innerText(), /<script>alert\(1\)<\/script>/, 'shown as text');
+    assert.match(await page.locator('#status').innerText(), /fuse is lit/);
+    await page.fill('#reason', 'served and rejected');
+    await page.click('#reject-form button[type=submit]');
+    await page.waitForSelector('#status:text("Rejected by Rae")');
+    // The server settles it on its own: the PR disappears from the list without anyone's laptop.
+    await page.waitForSelector('#pr-list li.muted:text("Nothing waiting")', { timeout: 25_000 });
+    assert.deepEqual(errors, []);
+    await page.close();
+  } finally {
+    srv.kill();
+  }
+});
+
 await browser.close(); server.close();
 for (const [s, name, e] of results) console.log(s === 'ok' ? '✔' : '✘', name, e ? `\n   ${e.message}` : '');
 process.exit(results.some((r) => r[0] === 'FAIL') ? 1 : 0);

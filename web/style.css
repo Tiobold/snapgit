@@ -75,3 +75,18 @@ footer { padding: 24px 0 48px; color: var(--muted); font-size: .9rem; }
 .check { display: flex; gap: 8px; align-items: center; }
 .creds { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 14px 0; }
 .creds dt { color: var(--muted); } .creds dd { margin: 0; word-break: break-all; }
+
+.server h3 { margin: 22px 0 8px; }
+.server-bar { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; margin: 0 0 12px; }
+.login { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.login label { flex: 1 1 260px; }
+.login .hint { flex-basis: 100%; margin: 0; }
+.link { font: inherit; background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; }
+.pr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.pr-list li { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; justify-content: space-between; }
+.pr-list a { font-weight: 700; text-decoration: none; }
+.pr-list a:hover { text-decoration: underline; }
+.pr-list .tag { font-size: .85rem; color: var(--muted); }
+.pr-list .tag.hot { color: var(--danger); font-weight: 700; }
+details summary { cursor: pointer; margin: 18px 0 8px; font-weight: 700; }
+.server { margin-top: 18px; }

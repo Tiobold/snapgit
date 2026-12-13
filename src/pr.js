@@ -15,6 +15,7 @@ import { emit } from './notify.js';
 import { publishTimer } from './timers.js';
 import { frozenReason } from './freeze.js';
 import { recordOutcome, markUndone } from './outcomes.js';
+import { claimOf } from './claim.js';
 
 const PR = 'refs/snapgit/pr/';
 const RECEIPT = 'refs/snapgit/receipt/';
@@ -136,6 +137,12 @@ export function createPr({ cwd, head, base, message, ttlMs, remote }) {
     return { pr: null, shame, warnings };
   }
   record.validated = { at: now(), checks: gate.checks }; // review only ever sees PRs that passed validation
+  // A server settling this remote merges from the remote's copy of the branch, so it has to be there first.
+  const claim = remote ? claimOf({ cwd, remote }) : null;
+  if (claim) {
+    const pushed = run(['push', remote, `refs/heads/${head}:refs/heads/${head}`], { cwd });
+    if (!pushed.ok) throw new Error(`the snapgit server merges from ${remote}, but pushing ${head} there failed: ${pushed.err.split('\n').pop()}`);
+  }
   const ref = PR + record.id;
   git(['update-ref', ref, putBlob(record, cwd)], { cwd });
   if (remote) {
@@ -146,7 +153,8 @@ export function createPr({ cwd, head, base, message, ttlMs, remote }) {
     id: record.id, head, base, title: record.title, lines: record.lines, fuseMs: record.fuseMs, protected: record.protected,
     text: `📨 ${record.author} sent PR ${record.id} "${record.title}" (${record.head} -> ${base}): ${record.lines} changed lines, ${formatDuration(record.fuseMs)} fuse${record.protected ? ', touches protected paths' : ''}`,
   }, cwd);
-  return { pr: record, ran: gate.checks, sized, warnings };
+  const review = claim ? { server: claim.url, url: claim.url ? `${claim.url.replace(/\/$/, '')}/?pr=${record.id}` : null } : null;
+  return { pr: record, ran: gate.checks, sized, warnings, review };
 }
 
 export function listLocalPrs(cwd) {
@@ -224,7 +232,7 @@ export function burnPr(id, { cwd, remote }) {
  * When the policy names reviewers, only they can open; you can't review your own PR; and a receipt left by
  * someone who is not a reviewer is treated as squatting and replaced.
  */
-export function openPr(id, { cwd, remote, screenshot = false }) {
+export function openPr(id, { cwd, remote, screenshot = false, as = null }) {
   check(id);
   const ref = PR + id;
   const rref = RECEIPT + id;
@@ -242,7 +250,7 @@ export function openPr(id, { cwd, remote, screenshot = false }) {
   const found = readRef(ref, cwd);
   if (!found) throw new Error(`PR ${id} is gone (merged, rejected, withdrawn, expired, or never existed)`);
   const record = found.data;
-  const me = ident(cwd);
+  const me = as ?? ident(cwd);
   const { reviewers } = reviewersFor(record, cwd);
   if (reviewers) {
     if (!isReviewer(me, reviewers)) throw new Error(`you are not a reviewer here (reviewers: ${reviewers.join(', ')})`);
@@ -293,11 +301,11 @@ function findPr(id, { cwd, remote }) {
 }
 
 /** Reject a PR. This is the only thing a recipient can do besides nothing. */
-export function rejectPr(id, { cwd, remote, reason = '' }) {
+export function rejectPr(id, { cwd, remote, reason = '', as = null }) {
   check(id);
   const { via } = findPr(id, { cwd, remote });
   const record = recordOf(id, { cwd, via });
-  const me = ident(cwd);
+  const me = as ?? ident(cwd);
   let reviewers = null;
   if (record) {
     reviewers = reviewersFor(record, cwd).reviewers;
@@ -326,7 +334,7 @@ export function rejectPr(id, { cwd, remote, reason = '' }) {
  * Approve a PR that touches protectedPaths. This is the one exception to "there is no approve": those PRs
  * will not merge by silence, they need a reviewer to say yes. (Everything else merges unless rejected.)
  */
-export function approvePr(id, { cwd, remote }) {
+export function approvePr(id, { cwd, remote, as = null }) {
   check(id);
   const { via } = findPr(id, { cwd, remote });
   let record = readRef(PR + id, cwd)?.data;
@@ -337,7 +345,7 @@ export function approvePr(id, { cwd, remote }) {
   }
   if (!record) throw new Error(`PR ${id} not found`);
   if (!record.protected) throw new Error(`PR ${id} does not touch protected paths: it simply merges unless it is rejected`);
-  const me = ident(cwd);
+  const me = as ?? ident(cwd);
   const { reviewers } = reviewersFor(record, cwd);
   if (reviewers ? !isReviewer(me, reviewers) : sameIdentity(me, record.author)) {
     throw new Error(reviewers ? `you are not a reviewer here (reviewers: ${reviewers.join(', ')})` : 'you cannot approve your own PR');
@@ -494,16 +502,37 @@ function refreshPr(rec, policy, via, cwd) {
  *   - otherwise: merged, and the merge is written to the ledger so `undo` can reverse it.
  * Doubt never destroys work: anything that can't be merged or verified is held. With offline, PRs that live
  * on a remote are left alone. Returns { events, gone: Set<branch> (delete now), held: Map<branch, reason> }.
+ *
+ * A remote that a snapgit server settles (refs/snapgit/server, see claim.js) is left to that server, so a laptop
+ * never races it to the merge. `server` is that server itself: it settles through `remote` whatever remote name
+ * the sender used, and a merge it cannot push is undone locally and held, so the mirror never drifts from the remote.
  */
-export function settlePrs({ cwd, push = false, offline = false }) {
+export function settlePrs({ cwd, push = false, offline = false, remote = null, server = false }) {
   const events = [];
   const gone = new Set();
   const held = new Map();
   const frozenAt = new Map(); // remote -> reason | null, so a freeze published to a PR's remote stops us even without -r
+  const claims = new Map(); // remote -> claim | null
   for (const rec of listLocalPrs(cwd)) {
     if (!branchExists(rec.head, cwd)) continue;
-    const via = viaFor(rec, undefined, cwd);
+    const via = server && remote ? remote : viaFor(rec, undefined, cwd);
     if (via && offline) { held.set(rec.head, `its PR lives on ${via}: an online sweep settles it`); continue; }
+    if (via && !server) {
+      if (!claims.has(via)) claims.set(via, claimOf({ cwd, remote: via }));
+      const claim = claims.get(via);
+      if (claim) {
+        if (remoteHas(via, PR + rec.id, cwd) === 'absent') {
+          // The server settled it (merged, rejected or deleted it). Drop our copy; the outcome is the server's to record.
+          burn(rec.id, { cwd, via: null });
+          events.push({ action: 'settled-remotely', id: rec.id, head: rec.head, url: claim.url });
+          // Merged there? Then the branch goes here too, as it would after a merge of our own (resurrectable).
+          if (run(['fetch', '--quiet', via, `refs/heads/${rec.base}`], { cwd }).ok && run(['merge-base', '--is-ancestor', `refs/heads/${rec.head}`, 'FETCH_HEAD'], { cwd }).ok) gone.add(rec.head);
+        } else {
+          held.set(rec.head, `the snapgit server${claim.url ? ` at ${claim.url}` : ''} settles PRs on ${via}`);
+        }
+        continue;
+      }
+    }
     if (via) {
       if (!frozenAt.has(via)) frozenAt.set(via, frozenReason({ cwd, remote: via }));
       if (frozenAt.get(via)) { held.set(rec.head, `frozen (${frozenAt.get(via)})`); continue; }
@@ -619,6 +648,14 @@ export function settlePrs({ cwd, push = false, offline = false }) {
       continue;
     }
     const pushed = push && via ? run(['push', via, rec.base], { cwd }).ok : false;
+    if (server && result.commit && !pushed) {
+      // The remote moved (or refused us). Take the merge back so the next sync starts clean, and retry next tick.
+      run(['update-ref', `refs/heads/${rec.base}`, result.oldBase, result.commit], { cwd });
+      const reason = `could not push the merge to ${via} (${rec.base} moved or the push was refused); retrying`;
+      held.set(rec.head, reason);
+      events.push({ action: 'hold', id: rec.id, head: rec.head, reason });
+      continue;
+    }
     if (result.commit) {
       git(['update-ref', MERGED + rec.id, putBlob({
         id: rec.id, title: rec.title, head: rec.head, base: rec.base, mergeCommit: result.commit, preBase: result.oldBase,
@@ -638,7 +675,7 @@ export function settlePrs({ cwd, push = false, offline = false }) {
  * Reverse a merge snapgit made: a revert commit on top of the base branch (history is never rewritten).
  * Works from the ledger, so it runs where the merge ran. The branch can be brought back from the graveyard.
  */
-export function undoPr(id, { cwd, remote, push = false }) {
+export function undoPr(id, { cwd, remote, push = false, strict = false }) {
   check(id);
   const led = readRef(MERGED + id, cwd)?.data;
   if (!led) throw new Error(`PR ${id} has no merge on record here (undo works on the machine that merged it; see: snapgit merged)`);
@@ -665,10 +702,14 @@ export function undoPr(id, { cwd, remote, push = false }) {
   }
   const failure = advance(base, revert, oldTip, blocked.where, cwd);
   if (failure) throw new Error(failure);
-  git(['update-ref', MERGED + id, putBlob({ ...led, undoneAt: now(), revertCommit: revert }, cwd)], { cwd });
   const via = remote || null;
-  markUndone(id, { cwd, via });
   const pushed = push && via ? run(['push', via, base], { cwd }).ok : false;
+  if (strict && !pushed) {
+    run(['update-ref', `refs/heads/${base}`, oldTip, revert], { cwd });
+    throw new Error(`could not push the revert to ${via ?? 'the remote'}: ${base} probably moved. Try again`);
+  }
+  git(['update-ref', MERGED + id, putBlob({ ...led, undoneAt: now(), revertCommit: revert }, cwd)], { cwd });
+  markUndone(id, { cwd, via });
   emit('undone', { id, base, title: led.title, text: `↩️ PR ${id} "${led.title}" was undone: ${base} has a revert commit on top` }, cwd);
   return { revert: revert.slice(0, 7), base, head: led.head, pushed };
 }

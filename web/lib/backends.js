@@ -115,3 +115,75 @@ index 1111111..2222222 100644
 `,
   };
 }
+
+/**
+ * A self-hosted snapgit server (snapgit serve) on this page's own origin. It does the git work, enforces who may read the
+ * changes, signs people in with its own accounts, and settles PRs itself. Works with any git host.
+ */
+export class ServerBackend {
+  constructor(info, fetchImpl = (...a) => fetch(...a)) {
+    this.server = true;
+    this.demo = false;
+    this.label = info.repo;
+    this.me = info.me ?? null;
+    this.fetch = fetchImpl;
+    this.cache = null;
+  }
+
+  async call(path, { method = 'GET', body } = {}) {
+    const res = await this.fetch(path, {
+      method,
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
+      ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { status: res.status, ok: res.ok, data };
+  }
+
+  /** GET /api/pr/<id>, shared for a moment by getPr, getReceipt and getRejection so a refresh is one request. */
+  async view(id, fresh = false) {
+    if (!fresh && this.cache?.id === id && Date.now() - this.cache.at < 800) return this.cache.view;
+    const r = await this.call(`api/pr/${id}`);
+    if (r.status === 404) { this.cache = { id, at: Date.now(), view: null }; return null; }
+    if (!r.ok) throw new Error(r.data.error || `The server said ${r.status}`);
+    this.cache = { id, at: Date.now(), view: r.data };
+    return r.data;
+  }
+
+  async whoami() {
+    if (this.me) return this.me;
+    const r = await this.call('api/server');
+    if (!r.data.me) throw new Error('Sign in first: opening, rejecting and approving are done as you.');
+    return (this.me = r.data.me);
+  }
+
+  getPr = async (id) => (await this.view(id, true))?.record ?? null;
+  getReceipt = async (id) => (await this.view(id))?.receipt ?? null;
+  getRejection = async (id) => (await this.view(id))?.rejection ?? null;
+  getApproval = async (id) => (await this.view(id))?.approval ?? null;
+
+  async #act(id, action, body) {
+    const r = await this.call(`api/pr/${id}/${action}`, { method: 'POST', body });
+    if (r.status === 409) return false;
+    if (!r.ok) throw new Error(r.data.error || `The server said ${r.status}`);
+    this.cache = r.data.record ? { id, at: Date.now(), view: r.data } : null;
+    return true;
+  }
+
+  claim = (id) => this.#act(id, 'open');
+  reject = (id, rejection) => this.#act(id, 'reject', { reason: rejection?.reason ?? '' });
+  approve = (id) => this.#act(id, 'approve');
+}
+
+/** Is this page served by a snapgit server? Returns its info ({ server: true, repo, me, ... }) or null. */
+export async function detectServer(fetchImpl = (...a) => fetch(...a)) {
+  try {
+    const res = await fetchImpl('api/server', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    if (!res.ok) return null;
+    const info = await res.json();
+    return info?.server ? info : null;
+  } catch {
+    return null;
+  }
+}
